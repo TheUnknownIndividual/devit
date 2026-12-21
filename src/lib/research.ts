@@ -51,9 +51,10 @@ async function fetchText(raw: string, max = 1_500_000, accept = "text/html,appli
   return null;
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T | null> {
+async function fetchJson<T>(url: string, init?: RequestInit, onGone?: () => void): Promise<T | null> {
   try {
     const r = await fetch(url, { ...init, headers: { "user-agent": UA, accept: "application/json", ...(init?.headers ?? {}) }, signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" });
+    if (r.status === 410) onGone?.();
     if (!r.ok) return null;
     return (await r.json()) as T;
   } catch {
@@ -369,10 +370,14 @@ interface ApiTweet {
 export async function twitterApi(handle: string, ownKey?: string): Promise<XRead | null> {
   const key = (ownKey ?? ownerKeys().twitterapi ?? process.env.TWITTERAPI_IO_KEY ?? "").trim();
   if (!key) return null;
+  let gone = false;
   const body = await fetchJson<{ status?: string; tweets?: ApiTweet[]; data?: { tweets?: ApiTweet[] } }>(
     `https://api.twitterapi.io/twitter/user/last_tweets?${new URLSearchParams({ userName: handle, includeReplies: "false" })}`,
-    { headers: { "X-API-Key": key } },
+    { headers: { "X-API-Key": key }, redirect: "error" },
+    () => { gone = true; },
   );
+  // A retired endpoint supplied no posts. Let readX try its fallbacks without metering a lookup.
+  if (gone) return null;
   const list = body?.tweets ?? body?.data?.tweets;
   // On the server's key, what twitterapi.io charges goes on the meter like a model call ($0.15 per 1k posts read).
   const ours = !ownKey && !ownerKeys().twitterapi;
